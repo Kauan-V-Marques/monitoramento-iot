@@ -1,3 +1,5 @@
+import pytest
+
 from plataforma.alertas import AvaliadorAlertas, TipoAlerta
 
 T = TipoAlerta.TEMPERATURA
@@ -63,3 +65,15 @@ def test_restaurar_alerta_aberto_depois_de_reiniciar():
     eventos = avaliar_sequencia([70, 70], avaliador=avaliador)
 
     assert eventos[1] is not None and not eventos[1].abriu
+
+
+@pytest.mark.parametrize("invalido", [0, -1])
+def test_leituras_para_mudar_precisa_ser_positivo(invalido):
+    with pytest.raises(ValueError):
+        AvaliadorAlertas(leituras_para_mudar=invalido)
+
+
+def test_com_uma_leitura_o_alerta_muda_na_hora():
+    eventos = avaliar_sequencia([90, 70], avaliador=AvaliadorAlertas(leituras_para_mudar=1))
+
+    assert eventos[0].abriu and not eventos[1].abriu

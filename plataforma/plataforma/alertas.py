@@ -34,6 +34,11 @@ class AvaliadorAlertas:
     leituras_para_mudar: int = 3
     _estados: dict[tuple[str, TipoAlerta], _Estado] = field(default_factory=dict)
 
+    def __post_init__(self) -> None:
+        # Com 0 o alerta trocaria de estado a cada leitura, sem histerese nenhuma
+        if self.leituras_para_mudar < 1:
+            raise ValueError("leituras_para_mudar precisa ser pelo menos 1")
+
     def avaliar(self, maquina: str, tipo: TipoAlerta, valor: float | None, limite: float) -> Evento | None:
         if valor is None:  # sensor com defeito: não decide nada com base nele
             return None
