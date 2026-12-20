@@ -25,10 +25,11 @@ class Hub:
         if not self._clientes:
             return
         texto = json.dumps(evento, default=str)
-        resultados = await asyncio.gather(
-            *(ws.send_text(texto) for ws in self._clientes), return_exceptions=True
-        )
+        # Copia antes do await: se um painel conectar ou sair durante o envio, o conjunto
+        # muda e o zip abaixo poderia desconectar o cliente errado
+        clientes = list(self._clientes)
+        resultados = await asyncio.gather(*(ws.send_text(texto) for ws in clientes), return_exceptions=True)
         # Quem fechou a aba sai da lista
-        for ws, resultado in zip(list(self._clientes), resultados, strict=False):
+        for ws, resultado in zip(clientes, resultados, strict=True):
             if isinstance(resultado, Exception):
                 self.desconectar(ws)
