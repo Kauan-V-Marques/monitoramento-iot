@@ -1,4 +1,4 @@
-"""Distribui os eventos para todos os navegadores conectados por WebSocket."""
+"""Fan out events to every browser connected over WebSocket."""
 
 import asyncio
 import json
@@ -7,6 +7,8 @@ from fastapi import WebSocket
 
 
 class Hub:
+    """Set of connected dashboards; a client whose send fails is dropped."""
+
     def __init__(self) -> None:
         self._clientes: set[WebSocket] = set()
 
@@ -25,11 +27,11 @@ class Hub:
         if not self._clientes:
             return
         texto = json.dumps(evento, default=str)
-        # Copia antes do await: se um painel conectar ou sair durante o envio, o conjunto
-        # muda e o zip abaixo poderia desconectar o cliente errado
+        # Snapshot before awaiting: if a dashboard connects or leaves mid-broadcast the set
+        # changes, and the zip below could otherwise disconnect the wrong client
         clientes = list(self._clientes)
         resultados = await asyncio.gather(*(ws.send_text(texto) for ws in clientes), return_exceptions=True)
-        # Quem fechou a aba sai da lista
+        # Clients that closed the tab are removed
         for ws, resultado in zip(clientes, resultados, strict=True):
             if isinstance(resultado, Exception):
                 self.desconectar(ws)

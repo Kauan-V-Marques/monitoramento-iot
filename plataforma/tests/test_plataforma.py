@@ -1,7 +1,9 @@
 import json
 
 import pytest
+from fastapi.testclient import TestClient
 
+from plataforma.app import criar_app
 from plataforma.simulador import criar_maquinas
 
 
@@ -133,3 +135,62 @@ def test_leituras_vira_hypertable_quando_ha_timescaledb(cliente, database_url):
         ).fetchall()
 
     assert ("leituras",) in hypertables
+
+
+def test_saude_informa_banco_e_contadores(cliente):
+    saude = cliente.get("/api/saude")
+
+    assert saude.status_code == 200
+    assert saude.json()["banco"] == "ok"
+    assert saude.json()["mensagens_com_erro"] == 0
+
+
+def test_saude_responde_503_com_banco_fora(cliente, monkeypatch):
+    async def banco_fora():
+        return False
+
+    monkeypatch.setattr(cliente.app.state.repo, "verificar", banco_fora)
+
+    saude = cliente.get("/api/saude")
+
+    assert saude.status_code == 503
+    assert saude.json()["status"] == "degradado"
+
+
+def test_alertas_filtrados_por_maquina_e_limite(cliente):
+    for maquina in ("torno-01", "fresa-02"):
+        for temp in (90, 90, 90):
+            enviar(cliente, leitura(maquina=maquina, temp=temp), maquina=maquina)
+
+    so_fresa = cliente.get("/api/alertas?maquina=fresa-02").json()
+    um = cliente.get("/api/alertas?limite=1").json()
+
+    assert [a["maquina_id"] for a in so_fresa] == ["fresa-02"]
+    assert len(um) == 1
+    assert cliente.get("/api/alertas?maquina=Fresa 02").status_code == 422
+    assert cliente.get("/api/alertas?limite=0").status_code == 422
+
+
+def test_comando_valida_maquina_e_intervalo(cliente):
+    enviar(cliente, leitura())
+
+    assert cliente.post("/api/maquinas/nao-existe/comando", json={"intervalo_ms": 2000}).status_code == 404
+    assert cliente.post("/api/maquinas/torno-01/comando", json={"intervalo_ms": 100}).status_code == 422
+
+
+def test_comando_com_broker_fora_responde_503(database_url):
+    app = criar_app(database_url=database_url, mqtt_host="127.0.0.1", mqtt_porta=1, mqtt_ativo=False)
+    with TestClient(app) as cliente:
+        enviar(cliente, leitura())
+
+        resposta = cliente.post("/api/maquinas/torno-01/comando", json={"intervalo_ms": 2000})
+
+    assert resposta.status_code == 503
+
+
+def test_status_invalido_conta_como_rejeitado(cliente):
+    enviar(cliente, leitura())
+    enviar(cliente, b"talvez", tipo="status")
+
+    assert cliente.get("/api/saude").json()["mensagens_rejeitadas"] == 1
+    assert cliente.get("/api/maquinas").json()[0]["online"] is True

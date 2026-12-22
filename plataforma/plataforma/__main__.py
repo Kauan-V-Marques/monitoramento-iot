@@ -1,7 +1,9 @@
-"""Sobe a plataforma: python -m plataforma [--porta 8000]"""
+"""Start the platform: python -m plataforma [--host 0.0.0.0] [--porta 8000]"""
 
 import argparse
 import asyncio
+import logging
+import os
 import sys
 
 import uvicorn
@@ -13,8 +15,13 @@ def main() -> None:
     parser.add_argument("--porta", type=int, default=8000)
     args = parser.parse_args()
 
-    # O psycopg assíncrono não funciona com o loop padrão do Windows (Proactor).
-    # loop="none" faz o uvicorn usar o loop criado aqui em vez de escolher o dele.
+    logging.basicConfig(
+        level=os.environ.get("LOG_LEVEL", "INFO").upper(),
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+
+    # Async psycopg does not work with Windows' default (Proactor) event loop.
+    # loop="none" makes uvicorn use the loop created here instead of picking its own.
     if sys.platform == "win32":
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
