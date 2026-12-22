@@ -34,6 +34,7 @@ services:
       DATABASE_URL: postgresql://iot:${POSTGRES_PASSWORD:-iot}@banco:5432/iot
       MQTT_HOST: broker
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      RETENCAO_DIAS: ${RETENCAO_DIAS:-30}
     ports:
       - "8000:8000"
     depends_on:

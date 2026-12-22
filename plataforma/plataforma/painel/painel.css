@@ -90,3 +90,28 @@ select {
   .painel-detalhe { grid-template-columns: 1fr; }
   main, .topo { padding: 16px; }
 }
+
+.resumo {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.resumo:empty { display: none; }
+.indicador {
+  background: var(--cartao);
+  border: 1px solid var(--borda);
+  border-radius: 10px;
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.indicador span { color: var(--suave); font-size: 12px; }
+.indicador strong { font-size: 20px; }
+.baixar {
+  font-size: 12px;
+  color: var(--suave);
+  margin-left: auto;
+  margin-right: 8px;
+}

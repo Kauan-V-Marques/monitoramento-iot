@@ -1,6 +1,6 @@
 [project]
 name = "plataforma-iot"
-version = "1.1.0"
+version = "1.2.0"
 description = "MQTT ingestion, TimescaleDB storage, hysteresis alerts and a live dashboard for machine monitoring"
 authors = [{ name = "Kauan Victor Marques" }]
 requires-python = ">=3.11"
@@ -19,6 +19,7 @@ dependencies = [
     "psycopg[binary]>=3.2,<4",
     "psycopg-pool>=3.2,<4",
     "pydantic>=2.9,<3",
+    "prometheus-client>=0.21,<1",
 ]
 
 [project.optional-dependencies]

@@ -32,12 +32,33 @@ def database_url():
         conn.execute(f"DROP DATABASE IF EXISTS {nome} WITH (FORCE)")
 
 
+def atualizar_agregado(database_url: str) -> None:
+    """No TimescaleDB, recalcula o continuous aggregate a partir dos dados brutos.
+
+    A política de atualização roda a cada minuto em segundo plano; nos testes os dados são
+    inseridos e consultados em milissegundos (e apagados com TRUNCATE entre um teste e outro),
+    então o agregado é atualizado explicitamente para o resultado não depender do relógio.
+    No PostgreSQL puro ``leituras_1min`` é uma view comum e não há nada a fazer.
+    """
+    with psycopg.connect(database_url, autocommit=True) as conn:
+        if conn.execute("SELECT 1 FROM pg_extension WHERE extname = 'timescaledb'").fetchone():
+            conn.execute("CALL refresh_continuous_aggregate('leituras_1min', NULL, NULL)")
+
+
 @pytest.fixture()
-def cliente(database_url):
+def cliente(database_url, monkeypatch):
     """App completo sem conectar ao broker: as mensagens entram por app.state.ingestor.processar."""
+    monkeypatch.setenv("RETENCAO_DIAS", "0")  # a tarefa de retenção é testada à parte
     app = criar_app(database_url=database_url, mqtt_ativo=False)
     with TestClient(app) as cliente:
         with psycopg.connect(database_url, autocommit=True) as conn:
             conn.execute("TRUNCATE alertas, leituras, maquinas RESTART IDENTITY CASCADE")
+        atualizar_agregado(database_url)
         app.state.ingestor.avaliador._estados.clear()
         yield cliente
+
+
+@pytest.fixture()
+def atualizar(database_url):
+    """Chame depois de inserir leituras e antes de consultar o agregado de 1 minuto."""
+    return lambda: atualizar_agregado(database_url)

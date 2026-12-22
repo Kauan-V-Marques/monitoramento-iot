@@ -33,10 +33,19 @@ class Leitura(BaseModel):
 
 
 class Limites(BaseModel):
-    """Body of PUT /api/maquinas/{id}/limites."""
+    """Body of PUT /api/maquinas/{id}/limites.
+
+    ``limite_corrente_a`` is optional: omitted keeps the current value, ``null`` disables the
+    current alarm, a number enables it (overload / jam detection).
+    """
 
     limite_temperatura_c: float = Field(gt=0, le=200)
     limite_vibracao_g: float = Field(gt=0, le=16)
+    limite_corrente_a: float | None = Field(default=None, gt=0, le=100)
+
+    @property
+    def muda_corrente(self) -> bool:
+        return "limite_corrente_a" in self.model_fields_set
 
 
 class Comando(BaseModel):

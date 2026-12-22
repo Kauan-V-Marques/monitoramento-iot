@@ -9,9 +9,10 @@ from plataforma.ingestao import Ingestor
 
 
 class RepoFalso:
-    def __init__(self, maquinas_conhecidas=("torno-01",), falhar=False):
+    def __init__(self, maquinas_conhecidas=("torno-01",), falhar=False, limite_corrente=None):
         self.conhecidas = set(maquinas_conhecidas)
         self.falhar = falhar
+        self.limite_corrente = limite_corrente
         self.online: dict[str, bool] = {}
         self.leituras = []
         self.eventos = []
@@ -26,7 +27,12 @@ class RepoFalso:
         if self.falhar:
             raise ConnectionError("banco caiu")
         self.leituras.append(leitura)
-        return {"id": leitura.maquina, "limite_temperatura_c": 80.0, "limite_vibracao_g": 0.8}
+        return {
+            "id": leitura.maquina,
+            "limite_temperatura_c": 80.0,
+            "limite_vibracao_g": 0.8,
+            "limite_corrente_a": self.limite_corrente,
+        }
 
     async def registrar_evento(self, evento, quando):
         self.eventos.append(evento)
@@ -127,3 +133,28 @@ async def test_processar_propaga_o_erro_para_quem_quiser_tratar():
 
     with pytest.raises(ConnectionError):
         await ingestor.processar("fabrica/torno-01/telemetria", leitura())
+
+
+async def test_alarme_de_corrente_so_avalia_com_limite_definido():
+    sem_limite = Ingestor(RepoFalso(), HubFalso(), AvaliadorAlertas(leituras_para_mudar=2))
+    com_limite = Ingestor(RepoFalso(limite_corrente=10), HubFalso(), AvaliadorAlertas(leituras_para_mudar=2))
+
+    for ingestor in (sem_limite, com_limite):
+        for _ in range(2):
+            await ingestor.processar("fabrica/torno-01/telemetria", leitura(corrente_a=25.0))
+
+    assert sem_limite.repo.eventos == []
+    assert [(e.tipo.value, e.abriu, e.limite) for e in com_limite.repo.eventos] == [("corrente", True, 10)]
+
+
+async def test_metricas_contam_resultados_e_erros():
+    ingestor = Ingestor(RepoFalso(falhar=True), HubFalso())
+
+    await ingestor.processar_seguro("fabrica/torno-01/telemetria", leitura())
+    await ingestor.processar("fabrica/torno-01/telemetria", b"{}")
+    await ingestor.processar("fabrica/Torno 01/status", b"online")
+
+    texto = ingestor.metricas.exportar().decode()
+    assert 'iot_mensagens_total{resultado="erro",tipo="telemetria"} 1.0' in texto
+    assert 'iot_mensagens_total{resultado="rejeitada",tipo="telemetria"} 1.0' in texto
+    assert 'iot_mensagens_total{resultado="rejeitada",tipo="status"} 1.0' in texto

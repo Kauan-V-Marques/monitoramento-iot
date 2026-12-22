@@ -12,6 +12,7 @@ from enum import StrEnum
 class TipoAlerta(StrEnum):
     TEMPERATURA = "temperatura"
     VIBRACAO = "vibracao"
+    CORRENTE = "corrente"
 
 
 @dataclass(frozen=True)

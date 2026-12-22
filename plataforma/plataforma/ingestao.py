@@ -4,12 +4,14 @@ import asyncio
 import json
 import logging
 import re
+import time
 
 import aiomqtt
 from pydantic import ValidationError
 
 from plataforma.alertas import AvaliadorAlertas, TipoAlerta
 from plataforma.banco import Repositorio
+from plataforma.metricas import Metricas
 from plataforma.modelos import ID_MAQUINA, Leitura
 from plataforma.tempo_real import Hub
 
@@ -27,10 +29,17 @@ class Ingestor:
     (invalid messages) and ``erros`` (valid messages that failed to process, e.g. database down).
     """
 
-    def __init__(self, repo: Repositorio, hub: Hub, avaliador: AvaliadorAlertas | None = None):
+    def __init__(
+        self,
+        repo: Repositorio,
+        hub: Hub,
+        avaliador: AvaliadorAlertas | None = None,
+        metricas: Metricas | None = None,
+    ):
         self.repo = repo
         self.hub = hub
         self.avaliador = avaliador or AvaliadorAlertas()
+        self.metricas = metricas or Metricas()
         self.recebidas = 0
         self.rejeitadas = 0
         self.erros = 0
@@ -40,6 +49,10 @@ class Ingestor:
         for maquina, tipo in await self.repo.alertas_abertos():
             self.avaliador.restaurar(maquina, tipo)
 
+    def _rejeitar(self, tipo_mensagem: str) -> None:
+        self.rejeitadas += 1
+        self.metricas.mensagens.labels(tipo_mensagem, "rejeitada").inc()
+
     async def processar(self, topico: str, payload: bytes) -> None:
         """Handle one message from ``fabrica/<machine>/{telemetria,status}``."""
         partes = topico.split("/")
@@ -47,7 +60,7 @@ class Ingestor:
             return  # not ours (e.g. the commands this platform publishes)
         maquina_topico, tipo_mensagem = partes[1], partes[2]
         if not re.match(ID_MAQUINA, maquina_topico):
-            self.rejeitadas += 1
+            self._rejeitar(tipo_mensagem)
             log.warning("id de máquina inválido no tópico %s", topico)
             return
 
@@ -55,19 +68,22 @@ class Ingestor:
             await self._processar_status(maquina_topico, payload)
             return
 
+        inicio = time.perf_counter()
         try:
             leitura = Leitura.model_validate_json(payload)
         except ValidationError as erro:
-            self.rejeitadas += 1
+            self._rejeitar(tipo_mensagem)
             log.warning("mensagem inválida em %s: %s", topico, erro.errors(include_url=False))
             return
         if leitura.maquina != maquina_topico:
-            self.rejeitadas += 1
+            self._rejeitar(tipo_mensagem)
             log.warning("máquina do JSON (%s) difere do tópico (%s)", leitura.maquina, maquina_topico)
             return
 
         self.recebidas += 1
         maquina = await self.repo.registrar(leitura)
+        self.metricas.mensagens.labels("telemetria", "aceita").inc()
+        self.metricas.leituras.labels(leitura.maquina).inc()
         await self.hub.enviar(
             {"tipo": "leitura", **json.loads(leitura.model_dump_json()), "ts": leitura.instante().isoformat()}
         )
@@ -75,10 +91,14 @@ class Ingestor:
         for tipo, valor, limite in (
             (TipoAlerta.TEMPERATURA, leitura.temperatura_c, maquina["limite_temperatura_c"]),
             (TipoAlerta.VIBRACAO, leitura.vibracao_rms_g, maquina["limite_vibracao_g"]),
+            (TipoAlerta.CORRENTE, leitura.corrente_a, maquina.get("limite_corrente_a")),
         ):
+            if limite is None:  # rule disabled for this machine (current has no default limit)
+                continue
             evento = self.avaliador.avaliar(leitura.maquina, tipo, valor, limite)
             if evento:
                 await self.repo.registrar_evento(evento, leitura.instante())
+                self.metricas.alertas.labels(tipo.value, "aberto" if evento.abriu else "encerrado").inc()
                 log.info(
                     "alerta %s: %s em %s (%.2f / limite %.2f)",
                     "aberto" if evento.abriu else "encerrado",
@@ -97,14 +117,16 @@ class Ingestor:
                         "limite": evento.limite,
                     }
                 )
+        self.metricas.processamento.observe(time.perf_counter() - inicio)
 
     async def _processar_status(self, maquina: str, payload: bytes) -> None:
         texto = payload.decode(errors="ignore").strip().lower()
         if texto not in STATUS_VALIDOS:
-            self.rejeitadas += 1
+            self._rejeitar("status")
             log.warning("status inválido para %s: %r", maquina, texto[:40])
             return
         online = STATUS_VALIDOS[texto]
+        self.metricas.mensagens.labels("status", "aceita").inc()
         # The retained "online" may arrive before the first reading: nothing to update yet
         if await self.repo.definir_online(maquina, online):
             await self.hub.enviar({"tipo": "status", "maquina": maquina, "online": online})
@@ -117,6 +139,8 @@ class Ingestor:
             raise
         except Exception:
             self.erros += 1
+            tipo = topico.rsplit("/", 1)[-1] if topico.count("/") == 2 else "desconhecido"
+            self.metricas.mensagens.labels(tipo, "erro").inc()
             log.exception("erro ao processar mensagem de %s", topico)
 
     async def rodar(self, host: str, porta: int, identificador: str = "plataforma-ingestor") -> None:

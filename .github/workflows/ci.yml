@@ -114,6 +114,22 @@ jobs:
           curl --fail --silent http://localhost:8000/api/saude
           curl --fail --silent http://localhost:8000/api/maquinas
           curl --fail --silent --output /dev/null http://localhost:8000/
+      - name: Smoke test analytics with simulated data
+        run: |
+          docker compose up --detach simulador
+          # wait until the simulator has published a few readings
+          for i in $(seq 1 30); do
+            n=$(curl --fail --silent http://localhost:8000/api/resumo | python3 -c "import json, sys; print(json.load(sys.stdin)['leituras_1h'])")
+            [ "$n" -ge 20 ] && break
+            sleep 2
+          done
+          curl --fail --silent http://localhost:8000/api/saude | grep -q '"armazenamento":"timescaledb"'
+          curl --fail --silent http://localhost:8000/api/resumo
+          curl --fail --silent "http://localhost:8000/api/maquinas/torno-01/agregado?intervalo=1m" | python3 -m json.tool
+          curl --fail --silent "http://localhost:8000/api/maquinas/torno-01/indicadores?horas=1" | python3 -m json.tool
+          curl --fail --silent "http://localhost:8000/api/maquinas/torno-01/anomalias"
+          test "$(curl --fail --silent http://localhost:8000/api/maquinas/torno-01/leituras.csv | wc -l)" -gt 1
+          curl --fail --silent http://localhost:8000/metrics | grep -E '^iot_(mensagens_total|banco_up)'
       - name: Logs on failure
         if: failure()
         run: docker compose logs

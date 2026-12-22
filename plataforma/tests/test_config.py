@@ -25,7 +25,16 @@ def test_valor_desconhecido_falha_em_vez_de_desligar_em_silencio():
 
 
 def test_config_padrao_sem_variaveis(monkeypatch):
-    for nome in ("DATABASE_URL", "MQTT_HOST", "MQTT_PORT", "MQTT_ATIVO", "MQTT_CLIENT_ID"):
+    for nome in (
+        "DATABASE_URL",
+        "MQTT_HOST",
+        "MQTT_PORT",
+        "MQTT_ATIVO",
+        "MQTT_CLIENT_ID",
+        "RETENCAO_DIAS",
+        "TENSAO_V",
+        "FATOR_POTENCIA",
+    ):
         monkeypatch.delenv(nome, raising=False)
 
     assert Config.do_ambiente() == Config()
@@ -41,3 +50,27 @@ def test_config_le_o_ambiente(monkeypatch):
     config = Config.do_ambiente()
 
     assert config == Config("postgresql://u:p@banco:5432/x", "broker", 8883, False, "ingestor-2")
+
+
+def test_config_de_retencao_e_energia(monkeypatch):
+    monkeypatch.setenv("RETENCAO_DIAS", "0")
+    monkeypatch.setenv("TENSAO_V", "220")
+    monkeypatch.setenv("FATOR_POTENCIA", "0.92")
+
+    config = Config.do_ambiente()
+
+    assert (config.retencao_dias, config.tensao_v, config.fator_potencia) == (0, 220.0, 0.92)
+
+
+@pytest.mark.parametrize(
+    ("campos", "mensagem"),
+    [
+        ({"retencao_dias": -1}, "RETENCAO_DIAS"),
+        ({"tensao_v": 0}, "TENSAO_V"),
+        ({"fator_potencia": 1.5}, "FATOR_POTENCIA"),
+        ({"fator_potencia": 0}, "FATOR_POTENCIA"),
+    ],
+)
+def test_config_rejeita_valores_impossiveis(campos, mensagem):
+    with pytest.raises(ValueError, match=mensagem):
+        Config(**campos)

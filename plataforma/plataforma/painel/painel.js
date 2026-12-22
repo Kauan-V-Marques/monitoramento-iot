@@ -7,9 +7,11 @@ const el = {
   conexao: document.querySelector('#conexao'),
   titulo: document.querySelector('#titulo-grafico'),
   periodo: document.querySelector('#periodo'),
+  resumo: document.querySelector('#resumo'),
+  csv: document.querySelector('#baixar-csv'),
 };
 
-const ROTULOS = { temperatura: 'temperatura', vibracao: 'vibração' };
+const ROTULOS = { temperatura: 'temperatura', vibracao: 'vibração', corrente: 'corrente' };
 const fmt = (valor, casas) => (valor === null || valor === undefined ? '—' : Number(valor).toFixed(casas));
 const hora = (iso) => new Date(iso).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 const escapar = (texto) =>
@@ -18,6 +20,7 @@ const escapar = (texto) =>
 function cartaoMaquina(m) {
   const tempRuim = m.temperatura_c !== null && m.temperatura_c > m.limite_temperatura_c;
   const vibRuim = m.vibracao_rms_g > m.limite_vibracao_g;
+  const correnteRuim = m.limite_corrente_a !== null && m.limite_corrente_a !== undefined && m.corrente_a > m.limite_corrente_a;
   return `
     <article class="cartao maquina ${m.alertas_abertos > 0 ? 'alerta' : ''} ${m.id === estado.selecionada ? 'selecionada' : ''}"
              data-id="${escapar(m.id)}" tabindex="0" aria-label="Máquina ${escapar(m.id)}">
@@ -28,7 +31,7 @@ function cartaoMaquina(m) {
       <div class="medidas">
         <div class="medida ${tempRuim ? 'ruim' : ''}"><span>Temperatura</span><strong>${fmt(m.temperatura_c, 1)} °C</strong></div>
         <div class="medida ${vibRuim ? 'ruim' : ''}"><span>Vibração RMS</span><strong>${fmt(m.vibracao_rms_g, 2)} g</strong></div>
-        <div class="medida"><span>Corrente</span><strong>${fmt(m.corrente_a, 1)} A</strong></div>
+        <div class="medida ${correnteRuim ? 'ruim' : ''}"><span>Corrente</span><strong>${fmt(m.corrente_a, 1)} A</strong></div>
         <div class="medida"><span>Rotação</span><strong>${fmt(m.rpm, 0)} rpm</strong></div>
       </div>
     </article>`;
@@ -75,9 +78,30 @@ function criarGrafico() {
   });
 }
 
+async function carregarResumo() {
+  try {
+    const r = await (await fetch('/api/resumo')).json();
+    const itens = [
+      ['Máquinas', r.maquinas],
+      ['Online', r.online],
+      ['Sem dados há 5 min', r.silenciosas],
+      ['Alertas abertos', r.alertas_abertos],
+      ['Alertas 24 h', r.alertas_24h],
+      ['Leituras/min', fmt(r.leituras_por_minuto, 1)],
+    ];
+    el.resumo.innerHTML = itens
+      .map(([rotulo, valor]) => `<div class="indicador"><span>${rotulo}</span><strong>${escapar(valor)}</strong></div>`)
+      .join('');
+  } catch {
+    el.resumo.innerHTML = '';
+  }
+}
+
 async function selecionar(id) {
   estado.selecionada = id;
   el.titulo.textContent = `Histórico · ${id}`;
+  el.csv.href = `/api/maquinas/${encodeURIComponent(id)}/leituras.csv`;
+  el.csv.hidden = false;
   desenharMaquinas();
   const pontos = await (await fetch(`/api/maquinas/${encodeURIComponent(id)}/historico?minutos=${el.periodo.value}`)).json();
   const g = estado.grafico;
@@ -147,4 +171,6 @@ el.periodo.addEventListener('change', () => estado.selecionada && selecionar(est
 criarGrafico();
 carregarMaquinas();
 carregarAlertas();
+carregarResumo();
+setInterval(carregarResumo, 30000);
 conectar();

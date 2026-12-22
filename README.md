@@ -18,6 +18,7 @@
   <a href="#architecture">Architecture</a> ·
   <a href="#firmware-esp32-c">Firmware</a> ·
   <a href="#platform-python">Platform</a> ·
+  <a href="#time-series-analytics">Analytics</a> ·
   <a href="#rest-api">API</a> ·
   <a href="#getting-started">Getting started</a> ·
   <a href="#tests-and-ci">Tests</a>
@@ -30,8 +31,10 @@ An **end-to-end IoT system** to monitor industrial machines, from the sensor to 
 1. An **ESP32** reads temperature, vibration, current and rotation speed.
 2. It publishes the readings over **MQTT**.
 3. A **Python** platform stores everything in a time-series database (**TimescaleDB**).
-4. The platform detects anomalies with hysteresis-based alerts.
+4. The platform detects problems with hysteresis-based alerts and statistical anomaly detection.
 5. A **web dashboard updates live** over WebSocket.
+6. Time-series analytics on top: **downsampling with continuous aggregates**, compression and
+   retention, operational **KPIs** (utilization, energy, MTTR), CSV export and Prometheus metrics.
 
 ![Live dashboard with overheating and vibration alerts](docs/painel.png)
 
@@ -51,9 +54,12 @@ flowchart LR
     E2 -- MQTT --> B
     B -- subscribe --> I[Ingestor<br/>validate · store · alerts]
     I --> DB[(TimescaleDB<br/>hypertable)]
+    DB -- "continuous aggregate" --> AG[(leituras_1min)]
     I -- WebSocket --> P[Web dashboard]
     P -- REST --> A[FastAPI] --> DB
+    A --> AG
     A -- "fabrica/+/comando" --> B
+    PR[Prometheus] -- "/metrics" --> A
 ```
 
 | MQTT topic | Direction | Payload |
@@ -90,11 +96,69 @@ Wi-Fi and MQTT reconnect automatically.
   aggregated with `date_bin`, which also works on plain PostgreSQL
 - **Alerts with hysteresis**: open after 3 consecutive readings above the threshold and close after 3
   below it, so the alarm does not flicker. Open alerts survive restarts, and a partial unique index
-  guarantees a single open alert per machine and type
+  guarantees a single open alert per machine and type. Temperature and vibration always have a
+  limit; an optional **current limit** per machine catches overloads and jams
+- **Statistical anomaly detection**: rolling z-score per variable with SQL window functions, which
+  flags readings that are unusual *for that machine* even below the fixed alarm limit
+- **Downsampling, compression and retention** (details below) and **operational KPIs**
+- **Observability**: Prometheus `/metrics` with message outcomes, readings per machine, alert
+  transitions, processing latency histogram, open alerts, connected dashboards and database status
 - **REST API** (FastAPI, interactive docs at `/docs`) and a **live dashboard** (WebSocket + Chart.js)
   that highlights machines in alert and reconnects automatically
 - **Simulator** with deterministic failure profiles (normal, overheating, worn bearing,
   intermittent peaks) to try everything without hardware
+
+## Time-series analytics
+
+### Downsampling: one aggregate, two engines
+
+`leituras_1min` keeps one row per machine and minute with **sums and counts** (not averages), so any
+coarser bucket is re-aggregated exactly with `sum(soma) / sum(n)` instead of the classic
+"average of averages" mistake:
+
+| Engine | What `leituras_1min` is |
+|---|---|
+| TimescaleDB | A **continuous aggregate** refreshed every minute by a background policy, with real-time aggregation on (`materialized_only = false`) so the current minute is always included |
+| Plain PostgreSQL | A regular view with the same columns (`date_bin`), so the API and its SQL do not change |
+
+`GET /api/maquinas/{id}/agregado?intervalo=1h&inicio=...&fim=...` returns average, minimum and
+maximum per bucket (`1m`, `5m`, `15m`, `1h`, `6h`, `1d`) for windows of up to 90 days, plus the share
+of readings where the machine was running.
+
+### Compression and retention
+
+On TimescaleDB raw chunks older than 7 days are **compressed** (segmented by machine). A background
+job applies **retention** every hour (`RETENCAO_DIAS`, default 30, `0` disables it): on TimescaleDB it
+drops whole chunks with `drop_chunks` (instant, no table bloat) while the minute aggregate keeps the
+long-term history; on plain PostgreSQL it falls back to `DELETE`. Closed alerts older than the
+retention window are removed too; open alerts never are.
+
+### Operational KPIs
+
+`GET /api/maquinas/{id}/indicadores?horas=24`:
+
+| KPI | Definition |
+|---|---|
+| `cobertura_dados_pct` | Minutes with at least one reading ÷ minutes in the window (is the sensor reporting?) |
+| `utilizacao_pct` | Minutes where most readings had `rpm > 0` ÷ minutes with data |
+| `temperatura_c` / `vibracao_rms_g` | Mean, **p95** (`percentile_cont`) and maximum over the raw readings |
+| `corrente_a.ampere_hora` | Integral of the per-minute average current |
+| `energia_kwh_estimada` | √3 · `TENSAO_V` · `FATOR_POTENCIA` · A·h / 1000 (three-phase active power) |
+| `alertas.mttr_min` | Mean time to recover: average duration of the closed alerts |
+| `alertas.tempo_em_alerta_min` | Alert time overlapping the window (open alerts count until now) |
+
+### Anomaly detection
+
+`GET /api/maquinas/{id}/anomalias?minutos=60&janela=30&z=3` compares every reading with the mean and
+standard deviation of the **previous** `janela` readings of the same machine (window functions,
+`ROWS BETWEEN n PRECEDING AND 1 PRECEDING`, so a spike cannot hide inside its own baseline) and
+returns the ones whose |z| exceeds the threshold, for temperature, vibration and current.
+
+### Export
+
+`GET /api/maquinas/{id}/leituras.csv?inicio=...&fim=...` streams raw readings straight from
+PostgreSQL with `COPY ... TO STDOUT`: nothing is buffered in Python, so a month of data costs the same
+memory as a minute. Ready for pandas, Excel or a data lake landing zone.
 
 ## REST API
 
@@ -103,22 +167,34 @@ Interactive documentation (OpenAPI/Swagger) is generated by FastAPI at
 
 | Method | Route | Description |
 |---|---|---|
-| GET | `/api/saude` | Health: database status and ingestion counters (503 when the database is down) |
+| GET | `/api/saude` | Health: database status, storage engine and ingestion counters (503 when the database is down) |
+| GET | `/api/resumo` | Fleet overview: machines online/silent, open alerts, readings per minute |
 | GET | `/api/maquinas` | Every machine with its latest reading and open alert count |
-| GET | `/api/maquinas/{id}/historico?minutos=30&pontos=60` | Aggregated history (average temperature/current/rpm, max vibration per bucket) |
-| PUT | `/api/maquinas/{id}/limites` | Per-machine alert thresholds |
+| GET | `/api/maquinas/{id}/historico?minutos=30&pontos=60` | Recent history for the live chart (average temperature/current/rpm, max vibration per bucket) |
+| GET | `/api/maquinas/{id}/agregado?intervalo=15m&inicio=&fim=` | Downsampled series from the 1-minute aggregate (up to 90 days) |
+| GET | `/api/maquinas/{id}/indicadores?horas=24` | Operational KPIs (coverage, utilization, p95, energy, MTTR) |
+| GET | `/api/maquinas/{id}/anomalias?minutos=60&janela=30&z=3` | Rolling z-score outliers |
+| GET | `/api/maquinas/{id}/leituras.csv?inicio=&fim=` | Raw readings as streamed CSV (up to 31 days) |
+| PUT | `/api/maquinas/{id}/limites` | Per-machine alert thresholds (temperature, vibration, optional current) |
 | POST | `/api/maquinas/{id}/comando` | Publish a command to the device (202; 503 if the broker is down) |
 | GET | `/api/alertas?abertos=true&maquina=torno-01&limite=50` | Alerts, most recent first |
 | WS | `/ws` | Live stream of `leitura`, `alerta` and `status` events |
+| GET | `/metrics` | Prometheus metrics |
 | GET | `/` | Web dashboard |
 
 ```bash
 curl localhost:8000/api/saude
 # {"status":"ok","banco":"ok","mensagens_recebidas":200,"mensagens_rejeitadas":0,
-#  "mensagens_com_erro":0,"paineis_conectados":1}
+#  "mensagens_com_erro":0,"paineis_conectados":1,"armazenamento":"timescaledb","versao":"1.2.0"}
 
+# limite_corrente_a is optional: omit it to keep the current value, null disables the current alarm
 curl -X PUT localhost:8000/api/maquinas/torno-01/limites \
-  -H 'Content-Type: application/json' -d '{"limite_temperatura_c": 70, "limite_vibracao_g": 0.6}'
+  -H 'Content-Type: application/json' \
+  -d '{"limite_temperatura_c": 70, "limite_vibracao_g": 0.6, "limite_corrente_a": 15}'
+
+curl "localhost:8000/api/maquinas/torno-01/agregado?intervalo=1h"
+curl "localhost:8000/api/maquinas/torno-01/indicadores?horas=8"
+curl -OJ "localhost:8000/api/maquinas/torno-01/leituras.csv"
 
 curl -X POST localhost:8000/api/maquinas/torno-01/comando \
   -H 'Content-Type: application/json' -d '{"intervalo_ms": 2000}'
@@ -165,6 +241,8 @@ Then just remove the `simulador` service from the compose file.
 | `MQTT_HOST` / `MQTT_PORT` | `localhost` / `1883` | Broker address |
 | `MQTT_ATIVO` | `true` | `false` runs the API without the MQTT ingestor (accepts true/false, 1/0, yes/no, on/off) |
 | `MQTT_CLIENT_ID` | `plataforma-ingestor` | MQTT client id (must be unique per running instance) |
+| `RETENCAO_DIAS` | `30` | Raw data retention in days (`0` disables the retention job) |
+| `TENSAO_V` / `FATOR_POTENCIA` | `380` / `0.85` | Line voltage and power factor used to estimate energy |
 | `LOG_LEVEL` | `INFO` | Log level |
 
 See [`.env.example`](.env.example).
@@ -175,10 +253,11 @@ See [`.env.example`](.env.example).
 |---|---|
 | Firmware (9 Unity tests) | Thermistor (known value, short and open circuit), vibration RMS, MPU-6050, current, JSON and small buffer |
 | Alerts (10) | Isolated reading does not trigger, opens after 3 in a row, hysteresis on closing, exact threshold, faulty sensor, independence between machines, restore after restart, invalid settings |
-| Ingestor (16, in-memory fakes) | Topic and id validation, status payloads, ignored topics, alerts pushed to the dashboard, a database error does not stop ingestion |
+| Ingestor (18, in-memory fakes) | Topic and id validation, status payloads, ignored topics, alerts pushed to the dashboard, optional current alarm, metrics per outcome, a database error does not stop ingestion |
 | Simulator and models (21) | Deterministic readings, unique machine names for any fleet size, CLI validation, each failure profile raises the expected alert, timestamps and validation rules |
-| Configuration (18) and WebSocket hub (4) | Boolean env parsing, environment overrides, broadcast and disconnected clients |
+| Configuration (23) and WebSocket hub (4) | Boolean env parsing, environment overrides, retention/energy settings validation, broadcast and disconnected clients |
 | Platform (16, real PostgreSQL) | Auto-registration, invalid messages, alerts opening/closing, per-machine thresholds, history, *last will*, WebSocket, health 503, alert filters, commands, hypertable on TimescaleDB |
+| Analytics (16, real PostgreSQL / TimescaleDB) | Exact re-aggregation of minute buckets, window validation, KPIs (coverage, utilization, p95, energy, MTTR), anomaly detection below the alarm limit, fleet summary, streamed CSV, retention, retention job resilience, current alarm, Prometheus metrics, continuous aggregate and compression policies on TimescaleDB |
 | End to end (2, real Mosquitto) | Simulator → broker → platform → database, and a command delivered from the API to a device |
 
 ```bash
@@ -190,7 +269,8 @@ make test-e2e     # also uses a Mosquitto on localhost (MQTT_TEST_HOST)
 GitHub Actions runs the firmware tests and **builds it for the ESP32**, lints the platform with ruff,
 runs the platform tests on **Python 3.11, 3.12 and 3.13** against **real TimescaleDB and Mosquitto**
 (failing under 85% coverage), and brings the whole Docker Compose stack up until every healthcheck
-is green before smoke-testing the API.
+is green before smoke-testing the API, the analytics endpoints, the CSV export and `/metrics` with the
+simulator feeding real data.
 
 ## Project structure
 
@@ -202,10 +282,12 @@ monitoramento-iot/
 │   └── test/                 # Unity tests run on the PC
 ├── plataforma/               # Python platform (FastAPI)
 │   ├── plataforma/
-│   │   ├── app.py            # REST API, WebSocket, dashboard
+│   │   ├── app.py            # REST API, WebSocket, dashboard, retention job
+│   │   ├── agregacao.py      # 1-minute aggregate (continuous aggregate or view), compression
 │   │   ├── ingestao.py       # MQTT ingestion
 │   │   ├── alertas.py        # hysteresis alert evaluator
-│   │   ├── banco.py          # async psycopg repository
+│   │   ├── banco.py          # async psycopg repository (analytics SQL, COPY export, retention)
+│   │   ├── metricas.py       # Prometheus metrics
 │   │   ├── banco.sql         # idempotent schema + hypertable
 │   │   ├── config.py         # environment settings
 │   │   ├── modelos.py        # Pydantic message models
@@ -234,6 +316,12 @@ mensagens de forma assíncrona (aiomqtt + validação com Pydantic), grava numa 
 (Chart.js). Inclui simulador de máquinas com defeitos, Docker Compose (Mosquitto, TimescaleDB,
 plataforma e simulador) com healthchecks e CI que testa o firmware, compila para ESP32 e roda testes
 de ponta a ponta contra Mosquitto e TimescaleDB reais.
+
+A camada analítica faz *downsampling* com **continuous aggregate** de 1 minuto (somas e contagens,
+para reagregar sem erro de "média das médias"), compressão e retenção de chunks, indicadores
+operacionais (cobertura de dados, utilização, p95, energia estimada, MTTR), detecção de anomalias
+por z-score móvel com funções de janela, exportação CSV em streaming via `COPY` e métricas
+Prometheus em `/metrics`.
 
 </details>
 
