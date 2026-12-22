@@ -5,36 +5,54 @@ services:
       - "1883:1883"
     volumes:
       - ./infra/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mosquitto_pub -h 127.0.0.1 -t healthcheck -m ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
 
   banco:
     image: timescale/timescaledb:latest-pg17
     environment:
       POSTGRES_DB: iot
       POSTGRES_USER: iot
-      POSTGRES_PASSWORD: iot
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-iot}
     ports:
       - "5432:5432"
+    volumes:
+      - banco-dados:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U iot -d iot"]
       interval: 5s
       retries: 20
+    restart: unless-stopped
 
   plataforma:
     build: ./plataforma
     environment:
-      DATABASE_URL: postgresql://iot:iot@banco:5432/iot
+      DATABASE_URL: postgresql://iot:${POSTGRES_PASSWORD:-iot}@banco:5432/iot
       MQTT_HOST: broker
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
     ports:
       - "8000:8000"
     depends_on:
       banco:
         condition: service_healthy
       broker:
-        condition: service_started
+        condition: service_healthy
+    restart: unless-stopped
 
-  # Máquinas simuladas (dispense quando tiver ESP32 de verdade publicando)
+  # Simulated machines (drop this service once real ESP32 boards are publishing)
   simulador:
     build: ./plataforma
     command: ["python", "-m", "plataforma.simulador", "--broker", "broker", "--maquinas", "5", "--intervalo", "2"]
+    healthcheck:
+      disable: true
     depends_on:
-      - plataforma
+      plataforma:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  banco-dados:
