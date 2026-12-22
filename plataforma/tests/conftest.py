@@ -6,6 +6,7 @@ Servidor: TEST_DATABASE_URL (padrão postgresql://iot:iot@localhost:5432/iot).
 import asyncio
 import os
 import sys
+import time
 import uuid
 
 import psycopg
@@ -41,8 +42,17 @@ def atualizar_agregado(database_url: str) -> None:
     No PostgreSQL puro ``leituras_1min`` é uma view comum e não há nada a fazer.
     """
     with psycopg.connect(database_url, autocommit=True) as conn:
-        if conn.execute("SELECT 1 FROM pg_extension WHERE extname = 'timescaledb'").fetchone():
-            conn.execute("CALL refresh_continuous_aggregate('leituras_1min', NULL, NULL)")
+        if not conn.execute("SELECT 1 FROM pg_extension WHERE extname = 'timescaledb'").fetchone():
+            return
+        # The background policy may be refreshing at the same moment: wait for it and retry
+        for tentativa in range(40):
+            try:
+                conn.execute("CALL refresh_continuous_aggregate('leituras_1min', NULL, NULL)")
+                return
+            except psycopg.errors.LockNotAvailable:
+                if tentativa == 39:
+                    raise
+                time.sleep(0.25)
 
 
 @pytest.fixture()
