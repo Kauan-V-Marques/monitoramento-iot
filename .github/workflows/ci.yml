@@ -19,12 +19,12 @@ jobs:
       run:
         working-directory: firmware
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/cache@v4
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
         with:
           path: ~/.platformio
           key: pio-${{ hashFiles('firmware/platformio.ini') }}
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - run: pip install platformio
@@ -40,8 +40,8 @@ jobs:
       run:
         working-directory: plataforma
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
@@ -77,11 +77,11 @@ jobs:
           --health-timeout 5s
           --health-retries 20
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - name: Mosquitto broker
         working-directory: .
         run: docker run -d --name broker -p 1883:1883 -v "$PWD/infra/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro" eclipse-mosquitto:2
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
@@ -94,7 +94,7 @@ jobs:
           MQTT_TEST_HOST: localhost
       - name: Upload coverage report
         if: matrix.python-version == '3.12'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: coverage-xml
           path: plataforma/coverage.xml
@@ -104,7 +104,7 @@ jobs:
     name: docker compose (build + healthy stack)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - name: Validate docker-compose.yml
         run: docker compose config --quiet
       - name: Build and start broker, TimescaleDB and platform (waits for healthchecks)
